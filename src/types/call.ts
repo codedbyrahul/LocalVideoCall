@@ -10,7 +10,8 @@ export type ConnectionStatus =
   | 'disconnected';
 
 export type SignalMessage = {
-  type: 'offer' | 'answer' | 'candidate';
+  type: 'call-request' | 'call-accepted' | 'call-rejected' | 'hangup' | 'offer' | 'answer' | 'candidate';
   sdp?: string;
   candidate?: unknown;
+  roomId?: string;
 };

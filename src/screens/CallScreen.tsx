@@ -1,5 +1,7 @@
 import React from 'react';
 import {
+  ActivityIndicator,
+  AppState,
   Alert,
   PermissionsAndroid,
   Platform,
@@ -12,7 +14,7 @@ import { CallControl } from '../components/Common';
 import { SIGNALING_PORT } from '../config/network';
 import { useHostBeacon } from '../services/discovery';
 import { usePeerCall } from '../services/webrtc';
-import { setSpeakerphone } from '../native';
+import { nativeCallEvents, restoreAudioRoute, setSpeakerphone } from '../native';
 import { CallRole } from '../types/call';
 import { styles as s } from '../theme/styles';
 
@@ -40,53 +42,86 @@ export function CallScreen({
   onEnd: () => void;
 }) {
   const [frontCamera, setFrontCamera] = React.useState(true);
+  const [permissionError, setPermissionError] = React.useState<string | null>(null);
   const {
     localStream,
     remoteStream,
     status,
     error,
     signalingReady,
+    incomingCall,
+    callAccepted,
+    remoteHangup,
     start,
+    acceptCall,
+    rejectCall,
+    requestCall,
     stop,
   } = usePeerCall(role, hostIp);
   useHostBeacon(role === 'host' && signalingReady, room, SIGNALING_PORT);
   React.useEffect(() => {
+    if (!remoteHangup) return;
+    stop();
+    restoreAudioRoute();
+    Alert.alert(
+      'Call ended',
+      role === 'client' ? 'The host ended the call.' : 'The client ended the call.',
+      [{ text: 'OK', onPress: onEnd }],
+      { cancelable: false },
+    );
+  }, [onEnd, remoteHangup, role, stop]);
+  const ensureMediaPermissions = React.useCallback(async () => {
+    if (Platform.OS !== 'android') return true;
+    const permissions = await PermissionsAndroid.requestMultiple([
+      PermissionsAndroid.PERMISSIONS.CAMERA,
+      PermissionsAndroid.PERMISSIONS.RECORD_AUDIO,
+    ]);
+    return permissions[PermissionsAndroid.PERMISSIONS.CAMERA] === PermissionsAndroid.RESULTS.GRANTED &&
+      permissions[PermissionsAndroid.PERMISSIONS.RECORD_AUDIO] === PermissionsAndroid.RESULTS.GRANTED;
+  }, []);
+  const retryAfterPermission = React.useCallback(async () => {
+    setPermissionError(null);
+    if (role === 'client' && !(await ensureMediaPermissions())) {
+      setPermissionError('Camera and microphone permissions are required. Grant them in Settings, then retry.');
+      return;
+    }
+    try { await start(); } catch (retryError) {
+      setPermissionError(retryError instanceof Error ? retryError.message : 'Unable to connect.');
+    }
+  }, [ensureMediaPermissions, role, start]);
+  React.useEffect(() => {
     let active = true;
     (async () => {
       try {
-        if (Platform.OS === 'android') {
-          const permissions = await PermissionsAndroid.requestMultiple([
-            PermissionsAndroid.PERMISSIONS.CAMERA,
-            PermissionsAndroid.PERMISSIONS.RECORD_AUDIO,
-          ]);
-          const cameraGranted =
-            permissions[PermissionsAndroid.PERMISSIONS.CAMERA] ===
-            PermissionsAndroid.RESULTS.GRANTED;
-          const microphoneGranted =
-            permissions[PermissionsAndroid.PERMISSIONS.RECORD_AUDIO] ===
-            PermissionsAndroid.RESULTS.GRANTED;
-          if (!cameraGranted || !microphoneGranted)
-            throw new Error(
-              'Camera and microphone permissions are required to start the call.',
-            );
+        if (role === 'client' && !(await ensureMediaPermissions())) {
+          throw new Error('Camera and microphone permissions are required. Grant them, then tap Retry.');
         }
         if (active) await start();
       } catch (error) {
         if (active)
-          Alert.alert(
-            'Unable to start camera and microphone',
-            error instanceof Error
-              ? error.message
-              : 'Please check Android permissions and try again.',
-          );
+          setPermissionError(error instanceof Error ? error.message : 'Please check Android permissions and retry.');
       }
     })();
     return () => {
       active = false;
       stop();
-      setSpeakerphone(false);
+      restoreAudioRoute();
     };
-  }, [start, stop]);
+  }, [ensureMediaPermissions, role, start, stop]);
+  React.useEffect(() => {
+    const wasBackgrounded = { current: false };
+    const subscription = AppState.addEventListener('change', nextState => {
+      if (nextState === 'background' || nextState === 'inactive') {
+        wasBackgrounded.current = true;
+      } else if (nextState === 'active' && wasBackgrounded.current) {
+        wasBackgrounded.current = false;
+        localStream?.getAudioTracks().forEach((track: any) => { track.enabled = mic; });
+        localStream?.getVideoTracks().forEach((track: any) => { track.enabled = camera; });
+        setSpeakerphone(speaker);
+      }
+    });
+    return () => subscription.remove();
+  }, [camera, localStream, mic, speaker]);
   React.useEffect(() => {
     localStream?.getAudioTracks().forEach((track: any) => {
       track.enabled = mic;
@@ -97,6 +132,14 @@ export function CallScreen({
       track.enabled = camera;
     });
   }, [localStream, camera]);
+  React.useEffect(() => {
+    const subscription = nativeCallEvents.addListener('audioFocusChanged', (event: any) => {
+      localStream?.getAudioTracks().forEach((track: any) => {
+        track.enabled = event.hasFocus && mic;
+      });
+    });
+    return () => subscription.remove();
+  }, [localStream, mic]);
   React.useEffect(() => {
     setSpeakerphone(speaker);
   }, [speaker]);
@@ -125,12 +168,47 @@ export function CallScreen({
       </View>
       <View style={s.stage}>
         {error && <Text style={s.discoveryError}>{error}</Text>}
+        {permissionError && <View style={s.incomingCall}><Text style={s.subtitle}>{permissionError}</Text><Pressable style={s.button} onPress={() => void retryAfterPermission()}><Text style={s.buttonText}>RETRY</Text></Pressable></View>}
+        {role === 'host' && incomingCall && !callAccepted ? (
+          <View style={s.incomingCall}>
+            <Text style={s.pageTitle}>Incoming call</Text>
+            <Text style={s.subtitle}>A nearby client wants to join this room.</Text>
+            <View style={s.decisionButtons}>
+            <Pressable style={s.acceptButton} onPress={async () => {
+              if (Platform.OS === 'android') {
+                const p = await PermissionsAndroid.requestMultiple([
+                  PermissionsAndroid.PERMISSIONS.CAMERA,
+                  PermissionsAndroid.PERMISSIONS.RECORD_AUDIO,
+                ]);
+                if (p[PermissionsAndroid.PERMISSIONS.CAMERA] !== PermissionsAndroid.RESULTS.GRANTED || p[PermissionsAndroid.PERMISSIONS.RECORD_AUDIO] !== PermissionsAndroid.RESULTS.GRANTED) {
+                  Alert.alert('Permissions required', 'Allow camera and microphone access to accept this call.');
+                  rejectCall();
+                  return;
+                }
+              }
+              try { await acceptCall(); } catch (e) { Alert.alert('Unable to accept call', e instanceof Error ? e.message : 'Please try again.'); rejectCall(); }
+            }}><Text style={s.decisionButtonText}>ACCEPT</Text></Pressable>
+            <Pressable style={s.rejectButton} onPress={rejectCall}><Text style={s.decisionButtonText}>REJECT</Text></Pressable>
+            </View>
+          </View>
+        ) : null}
+        {role === 'client' && !callAccepted && !error && status === 'connected' && (
+          <View style={s.incomingCall}>
+            <Text style={s.pageTitle}>Ready to call</Text>
+            <Text style={s.subtitle}>Ask the host to accept your video call.</Text>
+            <Pressable style={s.button} onPress={requestCall}>
+              <Text style={s.buttonText}>CALL HOST</Text>
+            </Pressable>
+          </View>
+        )}
+        {role === 'client' && !callAccepted && !error && status === 'waiting for host' && <View style={s.waiting}><ActivityIndicator color="#FFFFFF" /><Text style={s.tileCaption}>WAITING FOR HOST RESPONSE</Text></View>}
         <View style={s.tiles}>
           {remoteStream ? (
             <RTCView
               streamURL={remoteStream.toURL()}
               style={s.rtcTile}
               objectFit="cover"
+              zOrder={0}
             />
           ) : (
             <View style={[s.tile, s.remote]}>
@@ -144,6 +222,7 @@ export function CallScreen({
               style={s.localTile}
               objectFit="cover"
               mirror={frontCamera}
+              zOrder={1}
             />
           ) : (
             <View style={[s.tile, s.localTile]}>
@@ -152,34 +231,40 @@ export function CallScreen({
             </View>
           )}
         </View>
-        <Text style={s.encrypted}>⌁ DIRECT · ENCRYPTED · LOCAL NETWORK</Text>
+        {/* <Text style={s.encrypted}>⌁ DIRECT · WEBRTC ENCRYPTION · LOCAL NETWORK</Text> */}
       </View>
       <View style={s.floatingControls}>
         <CallControl
-          icon={mic ? '⌕' : '×'}
+          icon={mic ? '🎙️' : '🔇'}
           label="Microphone"
           onPress={() => setMic(!mic)}
         />
         <CallControl
-          icon={camera ? '□' : '×'}
+          icon={camera ? '📹' : '🚫'}
           label="Camera"
           onPress={() => setCamera(!camera)}
         />
         <CallControl
-          icon="↔"
+          icon="🔄"
           label="Switch"
           onPress={switchCamera}
         />
         <CallControl
-          icon={speaker ? '◖' : '×'}
+          icon={speaker ? '🔊' : '🔈'}
           label="Speaker"
           onPress={() => setSpeaker(!speaker)}
         />
       </View>
+      {role === 'client' && (error || status === 'disconnected' || status === 'signaling error' || status === 'call rejected' || status === 'failed') && (
+        <Pressable style={[s.floatingEnd, { bottom: 92, backgroundColor: '#2867D7', justifyContent: 'flex-start' }]} onPress={() => { void retryAfterPermission(); }}>
+          <Text style={s.endText}>RECONNECT</Text>
+        </Pressable>
+      )}
       <Pressable
         style={s.floatingEnd}
         onPress={() => {
           stop();
+          restoreAudioRoute();
           onEnd();
         }}
       >

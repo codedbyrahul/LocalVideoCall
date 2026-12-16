@@ -1,190 +1,60 @@
-## Localink — local peer-to-peer calling
+# Localink — Android LAN video calling
 
-This project implements the assignment flow for an Android-only local video call:
+React Native + TypeScript client UI with a native Android WebRTC media stack. One device hosts a local TCP signaling listener and the other connects over the same Wi-Fi network or hotspot. Signaling and discovery stay on the LAN; media travels peer-to-peer. No cloud backend, hosted signaling, STUN, or TURN server is configured.
 
-- React Native + TypeScript host/client screens.
-- `react-native-tcp-socket` for LAN-only JSON signaling on port `8989`.
-- `react-native-udp` for LAN broadcast discovery on port `8988`.
-- `react-native-webrtc` for camera/microphone capture, SDP offer/answer, ICE candidates, and remote video.
-- Kotlin `LocalVideoCall` bridge for the native Android lifecycle/API boundary.
-- Runtime camera and microphone permissions, media-track toggles, cleanup, and disconnect status.
+## Setup and run
 
-### Signaling flow
+Requirements: Node.js 22.11+, Android Studio/SDK, Java version required by the React Native Android template, and two Android devices on the same LAN.
 
-```text
-Host device                         Client device
-     |                                     |
-     |  TCP server :8989                   | TCP connect(host IP)
-     |<---------- offer (SDP) -------------|
-     |----------- answer (SDP) ----------->|
-     |<------ ICE candidates (JSON) ------>|
-     |<======= direct WebRTC media =======>|
-```
+1. Install dependencies with `npm install`.
+2. Set `ANDROID_HOME` and create `android/local.properties` with `sdk.dir` if Android Studio has not configured it.
+3. Start Metro with `npm start`.
+4. Build/install on both devices with `npm run android` (or build the debug APK with `cd android && ./gradlew assembleDebug`).
+5. On Device A, choose Host and start the server. On Device B, choose Client and select the discovered host or enter its IP. The host accepts or rejects the request.
 
-The TCP channel carries signaling only; audio and video are exchanged directly by WebRTC. No cloud backend is used.
+The debug APK output is `android/app/build/outputs/apk/debug/app-debug.apk`. Use a physical device pair for LAN broadcast and media validation. Some hotspot/router settings isolate devices or block peer-to-peer traffic.
 
-### Nearby-room flow
+## Dependencies
 
-1. Device A selects **Host** and starts the local server.
-2. Device A advertises its room ID and TCP signaling port over the local network.
-3. Device B selects **Client**. The client sends discovery requests and renders live nearby hosts.
-4. Device B selects **JOIN** on a discovered host, or enters the IP manually as a fallback.
-5. The client opens TCP signaling, exchanges SDP and ICE, then both peers render local and remote media.
+- `react-native` and `react`: app runtime and UI.
+- `react-native-webrtc`: native Android WebRTC, media capture, SDP/ICE, and video rendering.
+- `react-native-tcp-socket`: local signaling listener and client TCP connection.
+- `react-native-udp`: LAN broadcast discovery and host advertisement.
+- `react-native-safe-area-context`: safe-area layout.
+- Kotlin `LocalVideoCall` module: Android audio route selection and restoration.
 
-Discovery is limited to the same Wi-Fi network or hotspot. Android emulators generally do not share a usable LAN broadcast segment; use two physical Android devices for the acceptance test.
+No external server or cloud SDK is used. The media stack is native WebRTC via the React Native package; signaling is in TypeScript over a local TCP socket. Android NSD was not used; UDP broadcast is the discovery alternative.
 
-### Setup
+## Requirements review
 
-1. Install Node 22+, Android Studio, and the Android SDK.
-2. Set `ANDROID_HOME` or create `android/local.properties` with a valid `sdk.dir`.
-3. Run `npm install`, then `npm start`.
-4. Run the app on two Android devices using `npm run android`.
-5. Put both devices on the same Wi-Fi network or hotspot. Start a host, then select the discovered room on the client.
+| PDF requirement | Implementation/status |
+| --- | --- |
+| Host/client modes; local server start/stop; unique room ID | Implemented in screens, TCP service, and generated room ID. |
+| Discovery or manual host IP; connection status/failure | UDP discovery, IP entry, visible signaling status/errors. |
+| Incoming request and accept/reject | Client sends `call-request`; host prompts and returns acceptance/rejection. |
+| Two-way audio/video and local/remote previews | WebRTC offer/answer, local ICE only, `RTCView` previews. Requires physical-device validation. |
+| Camera/mic toggle, camera switch, end call | Media track controls, WebRTC camera switch, hangup signaling and cleanup. |
+| Kotlin/native Android integration | WebRTC package provides native media. Kotlin bridge controls Android speaker route and restores prior audio state. |
+| Disconnects, termination, resource release | Socket/peer state handlers, hangup message, track/socket/peer cleanup. Client offers reconnect. |
+| Background/foreground, interruption, permission denial | Backgrounding ends the active call and releases media/signaling resources; foregrounding reopens host listener or client request. Permissions are requested at the appropriate call step. Android audio interruption behavior still needs physical-device verification; no foreground service is included. |
+| Architecture, signaling flow, setup, dependencies, limitations | Documented here and in `docs/architecture.md`. |
+| APK and successful two-device recording | Build output can be generated locally; no recording or two-device success claim is made without physical-device run. |
 
-### Validation
+## Known limitations and final acceptance
+
+- There is no call queue: the signaling listener is intended for one client at a time.
+- The room ID is shown/advertised for discovery, while the TCP endpoint uses host IP and port 8989; it is not a secret or authentication token.
+- LAN-only ICE with no STUN/TURN depends on both devices permitting direct local UDP traffic.
+- UDP broadcast may be blocked by the network. Manual IP entry is the fallback.
+- Background calling is intentionally not maintained as a foreground service. Background/foreground recovery and Android audio interruption behavior must be verified on target devices.
+- APK installation, camera/mic behavior, camera switching, audio routing, and the assignment's disconnect/background scenarios remain device acceptance checks. A screen recording must be captured from the two-device run.
+
+## Android build and validation
 
 ```sh
-npm test -- --runInBand
 npx tsc --noEmit --skipLibCheck
+npm test -- --runInBand
 cd android && ./gradlew assembleDebug
 ```
 
-The Gradle build requires a locally installed Android SDK. A manual host-IP field remains available when broadcast discovery is blocked by the router or hotspot.
-
-### Assignment checklist
-
-- [x] React Native + TypeScript host and client modes.
-- [x] Local-only UDP discovery and TCP signaling; no cloud service.
-- [x] WebRTC two-way audio/video, camera/microphone permissions, mute, camera toggle, speaker state, and end-call cleanup.
-- [x] Kotlin `LocalVideoCall` native bridge registered through React Native autolinking.
-- [x] Lifecycle cleanup and signaling disconnect status; ICE candidates are buffered until the signaling socket is ready.
-- [x] README and architecture/signaling documentation.
-- [ ] APK, screen recording, and two-device verification: these require an Android SDK plus two physical Android devices and must be produced during final acceptance testing.
-
-### Fix: `WebRTC native module not found`
-
-`react-native-webrtc` is a native module. Do not launch this project in Expo Go or rely on Metro reload after installing it. Build and install a new native Android binary:
-
-```sh
-npm install
-cd android && ./gradlew clean && cd ..
-npx react-native start --reset-cache
-# in another terminal
-npx react-native run-android
-```
-
-The devices/emulator must run that newly built APK. React Native autolinking detects `react-native-webrtc` and `react-native-tcp-socket`; no manual package registration is required beyond the project’s `LocalVideoCallPackage`.
-
-This is a new [**React Native**](https://reactnative.dev) project, bootstrapped using [`@react-native-community/cli`](https://github.com/react-native-community/cli).
-
-# Getting Started
-
-> **Note**: Make sure you have completed the [Set Up Your Environment](https://reactnative.dev/docs/set-up-your-environment) guide before proceeding.
-
-## Step 1: Start Metro
-
-First, you will need to run **Metro**, the JavaScript build tool for React Native.
-
-To start the Metro dev server, run the following command from the root of your React Native project:
-
-```sh
-# Using npm
-npm start
-
-# OR using Yarn
-yarn start
-```
-
-## Step 2: Build and run your app
-
-With Metro running, open a new terminal window/pane from the root of your React Native project, and use one of the following commands to build and run your Android or iOS app:
-
-### Android
-
-```sh
-# Using npm
-npm run android
-
-# OR using Yarn
-yarn android
-```
-
-### iOS
-
-New apps use Swift Package Manager (SPM) for iOS dependencies. `init` sets this up for you, so you do not need CocoaPods or `pod install`.
-
-```sh
-# Using npm
-npm run ios
-
-# OR using Yarn
-yarn ios
-```
-
-When you add or remove a native library, the next iOS build picks up the change. To refresh the Swift Package Manager setup by hand, run:
-
-```sh
-npx react-native spm update
-```
-
-If `init` printed a warning that the Swift Package Manager setup failed, run this command in the project folder, then try again:
-
-```sh
-npx react-native spm add --deintegrate
-```
-
-#### Using CocoaPods instead
-
-To create a new app with CocoaPods, add `--skip-spm` to the `init` command:
-
-```sh
-npx @react-native-community/cli@latest init MyApp --skip-spm
-```
-
-To switch an existing app from Swift Package Manager to CocoaPods, run:
-
-```sh
-npx react-native spm deinit
-bundle install
-cd ios && bundle exec pod install
-```
-
-With CocoaPods, run `bundle exec pod install` again each time you update your native dependencies. For more information, see the [CocoaPods Getting Started guide](https://guides.cocoapods.org/using/getting-started.html).
-
-If everything is set up correctly, you should see your new app running in the Android Emulator, iOS Simulator, or your connected device.
-
-This is one way to run your app — you can also build it directly from Android Studio or Xcode.
-
-## Step 3: Modify your app
-
-Now that you have successfully run the app, let's make changes!
-
-Open `App.tsx` in your text editor of choice and make some changes. When you save, your app will automatically update and reflect these changes — this is powered by [Fast Refresh](https://reactnative.dev/docs/fast-refresh).
-
-When you want to forcefully reload, for example to reset the state of your app, you can perform a full reload:
-
-- **Android**: Press the <kbd>R</kbd> key twice or select **"Reload"** from the **Dev Menu**, accessed via <kbd>Ctrl</kbd> + <kbd>M</kbd> (Windows/Linux) or <kbd>Cmd ⌘</kbd> + <kbd>M</kbd> (macOS).
-- **iOS**: Press <kbd>R</kbd> in iOS Simulator.
-
-## Congratulations! :tada:
-
-You've successfully run and modified your React Native App. :partying_face:
-
-### Now what?
-
-- If you want to add this new React Native code to an existing application, check out the [Integration guide](https://reactnative.dev/docs/integration-with-existing-apps).
-- If you're curious to learn more about React Native, check out the [docs](https://reactnative.dev/docs/getting-started).
-
-# Troubleshooting
-
-If you're having issues getting the above steps to work, see the [Troubleshooting](https://reactnative.dev/docs/troubleshooting) page.
-
-# Learn More
-
-To learn more about React Native, take a look at the following resources:
-
-- [React Native Website](https://reactnative.dev) - learn more about React Native.
-- [Getting Started](https://reactnative.dev/docs/environment-setup) - an **overview** of React Native and how setup your environment.
-- [Learn the Basics](https://reactnative.dev/docs/getting-started) - a **guided tour** of the React Native **basics**.
-- [Blog](https://reactnative.dev/blog) - read the latest official React Native **Blog** posts.
-- [`@facebook/react-native`](https://github.com/facebook/react-native) - the Open Source; GitHub **repository** for React Native.
+The assignment's network/media acceptance scenarios cannot be established by unit/build checks; run them on two physical Android devices and include a screen recording with submission.

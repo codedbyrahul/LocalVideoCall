@@ -11,6 +11,7 @@ import { HostScreen } from './src/screens/HostScreen';
 import { WelcomeScreen } from './src/screens/WelcomeScreen';
 import { CallRole, CallScreen as Screen } from './src/types/call';
 import { styles } from './src/theme/styles';
+import { getLocalIpAddress } from './src/native';
 
 export default function App() {
   const [screen, setScreen] = useState<Screen>('welcome');
@@ -18,6 +19,7 @@ export default function App() {
   const [ip, setIp] = useState('192.168.43.1');
   const [connectionIp, setConnectionIp] = useState('192.168.43.1');
   const [room, setRoom] = useState('');
+  const [localIp, setLocalIp] = useState<string | null>(null);
   const [mic, setMic] = useState(true);
   const [camera, setCamera] = useState(true);
   const [speaker, setSpeaker] = useState(true);
@@ -27,14 +29,18 @@ export default function App() {
     [room],
   );
   const backToWelcome = () => setScreen('welcome');
-  const joinRoom = (hostIp = ip) => {
-    if (!hostIp.trim())
+  const joinRoom = (hostIp?: string) => {
+    const rawAddress = hostIp ?? ip ?? '';
+    const address = typeof rawAddress === 'string'
+      ? rawAddress.replace(/^\s+|\s+$/g, '').replace(/:8989$/, '')
+      : '';
+    if (!address)
       return Alert.alert(
         'Host address required',
         'Enter the host IP shown on the other device.',
       );
-    setIp(hostIp.trim());
-    setConnectionIp(hostIp.trim());
+    setIp(address);
+    setConnectionIp(address);
     setSpeaker(true);
     setScreen('call');
   };
@@ -67,6 +73,7 @@ export default function App() {
                 onHost={() => {
                   setRole('host');
                   setRoom(roomId);
+                  void getLocalIpAddress().then(setLocalIp).catch(() => setLocalIp(null));
                   setScreen('host');
                 }}
                 onClient={() => {
@@ -78,6 +85,7 @@ export default function App() {
             {screen === 'host' && (
               <HostScreen
                 room={roomId}
+                localIp={localIp}
                 onBack={backToWelcome}
                 onStart={() => {
                   setSpeaker(true);

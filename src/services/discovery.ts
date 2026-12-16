@@ -1,5 +1,6 @@
 import dgram from 'react-native-udp';
 import { useEffect, useRef, useState } from 'react';
+import { acquireDiscoveryLock, releaseDiscoveryLock } from '../native';
 
 export const DISCOVERY_PORT = 8988;
 const BROADCAST_ADDRESS = '255.255.255.255';
@@ -21,7 +22,8 @@ export function useNearbyHosts() {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    const socket = dgram.createSocket({ type: 'udp4' });
+    acquireDiscoveryLock();
+    const socket: any = dgram.createSocket({ type: 'udp4' });
     let active = true;
     const refresh = () => {
       const cutoff = Date.now() - HOST_TTL_MS;
@@ -68,9 +70,12 @@ export function useNearbyHosts() {
     );
     socket.on(
       'error',
-      networkError => active && setError(networkError.message),
+      (networkError: Error) => active && setError(networkError.message),
     );
-    socket.on('listening', request);
+    socket.on('listening', () => {
+      socket.setBroadcast?.(true);
+      request();
+    });
     socket.bind(DISCOVERY_PORT);
     const requestTimer = setInterval(request, DISCOVERY_INTERVAL_MS);
     const refreshTimer = setInterval(refresh, DISCOVERY_INTERVAL_MS);
@@ -79,6 +84,7 @@ export function useNearbyHosts() {
       clearInterval(requestTimer);
       clearInterval(refreshTimer);
       socket.close();
+      releaseDiscoveryLock();
     };
   }, []);
 
@@ -94,7 +100,8 @@ export function useHostBeacon(
   roomRef.current = roomId;
   useEffect(() => {
     if (!enabled) return;
-    const socket = dgram.createSocket({ type: 'udp4' });
+    acquireDiscoveryLock();
+    const socket: any = dgram.createSocket({ type: 'udp4' });
     const advertise = (address: string, port: number) =>
       socket.send(
         encode({
@@ -122,13 +129,17 @@ export function useHostBeacon(
         }
       },
     );
-    socket.on('error', error => {
+    socket.on('error', (error: Error) => {
       console.warn('Localink host discovery error', error.message);
     });
-    socket.on('listening', () => advertise(BROADCAST_ADDRESS, DISCOVERY_PORT));
+    socket.on('listening', () => {
+      socket.setBroadcast?.(true);
+      advertise(BROADCAST_ADDRESS, DISCOVERY_PORT);
+    });
     socket.bind(DISCOVERY_PORT);
     return () => {
       socket.close();
+      releaseDiscoveryLock();
     };
   }, [enabled, signalingPort]);
 }

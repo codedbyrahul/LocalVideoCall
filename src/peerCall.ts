@@ -20,6 +20,9 @@ export function usePeerCall(role: CallRole, hostIp?: string) {
   const [status, setStatus] = useState('idle');
   const [error, setError] = useState<string | null>(null);
   const [signalingReady, setSignalingReady] = useState(false);
+  const [incomingCall, setIncomingCall] = useState(false);
+  const [callAccepted, setCallAccepted] = useState(false);
+  const [remoteHangup, setRemoteHangup] = useState(false);
   const peer = useRef<any>(null);
   const localStreamRef = useRef<any>(null);
   const socket = useRef<any>(null);
@@ -27,22 +30,34 @@ export function usePeerCall(role: CallRole, hostIp?: string) {
   const pendingCandidates = useRef<any[]>([]);
   const pendingSignals = useRef<SignalMessage[]>([]);
   const receiveBuffer = useRef('');
+  const remotePeerIp = useRef<string | null>(hostIp || null);
+  const setupPeerRef = useRef<() => Promise<any>>(async () => {
+    throw new Error('Media setup is not ready.');
+  });
+  const writeSocket = useCallback((connection: any, payload: string) => {
+    if (!connection || connection.destroyed || connection.writable === false) return false;
+    try {
+      return connection.write(payload);
+    } catch {
+      return false;
+    }
+  }, []);
 
   const flushSignals = useCallback(() => {
     const connection = socket.current;
     if (!connection) return;
     while (pendingSignals.current.length) {
-      connection.write(`${JSON.stringify(pendingSignals.current.shift())}\n`);
+      if (!writeSocket(connection, `${JSON.stringify(pendingSignals.current.shift())}\n`)) break;
     }
-  }, []);
+  }, [writeSocket]);
 
   const send = useCallback((message: SignalMessage) => {
     if (!socket.current) {
       pendingSignals.current.push(message);
       return;
     }
-    socket.current.write(`${JSON.stringify(message)}\n`);
-  }, []);
+    writeSocket(socket.current, `${JSON.stringify(message)}\n`);
+  }, [writeSocket]);
 
   const flushCandidates = useCallback(async () => {
     const connection = peer.current;
@@ -54,8 +69,28 @@ export function usePeerCall(role: CallRole, hostIp?: string) {
   const handleSignal = useCallback(
     async (message: SignalMessage) => {
       const connection = peer.current;
-      if (!connection) return;
-      if (message.type === 'offer') {
+      if (message.type === 'call-request' && role === 'host') {
+        setIncomingCall(true);
+      } else if (message.type === 'call-accepted' && role === 'client') {
+        setCallAccepted(true);
+        setStatus('call accepted');
+        const peerConnection = await setupPeerRef.current();
+        const offer = await peerConnection.createOffer();
+        await peerConnection.setLocalDescription(offer);
+        send({ type: 'offer', sdp: offer.sdp });
+      } else if (message.type === 'call-rejected' || message.type === 'hangup') {
+        if (message.type === 'hangup') setRemoteHangup(true);
+        setCallAccepted(false);
+        setIncomingCall(false);
+        setStatus(message.type === 'call-rejected' ? 'call rejected' : 'disconnected');
+        peer.current?.close?.();
+        peer.current = null;
+        localStreamRef.current?.getTracks().forEach((track: any) => track.stop());
+        localStreamRef.current = null;
+        setLocalStream(null);
+        setRemoteStream(null);
+      } else if (message.type === 'offer') {
+        if (!connection) return;
         await connection.setRemoteDescription(
           new RTCSessionDescription({ type: 'offer', sdp: message.sdp! }),
         );
@@ -64,18 +99,23 @@ export function usePeerCall(role: CallRole, hostIp?: string) {
         send({ type: 'answer', sdp: answer.sdp });
         await flushCandidates();
       } else if (message.type === 'answer') {
+        if (!connection) return;
         await connection.setRemoteDescription(
           new RTCSessionDescription({ type: 'answer', sdp: message.sdp! }),
         );
         await flushCandidates();
       } else if (message.type === 'candidate' && message.candidate) {
         const candidate = new RTCIceCandidate(message.candidate as any);
-        if (connection.remoteDescription)
+        if (!connection) {
+          pendingCandidates.current.push(candidate);
+        } else if (connection.remoteDescription) {
           await connection.addIceCandidate(candidate);
-        else pendingCandidates.current.push(candidate);
+        } else {
+          pendingCandidates.current.push(candidate);
+        }
       }
     },
-    [flushCandidates, send],
+    [flushCandidates, role, send],
   );
 
   const onSocketData = useCallback(
@@ -84,9 +124,16 @@ export function usePeerCall(role: CallRole, hostIp?: string) {
         typeof data === 'string' ? data : data.toString();
       const lines = receiveBuffer.current.split('\n');
       receiveBuffer.current = lines.pop() || '';
-      lines
-        .filter(Boolean)
-        .forEach(line => void handleSignal(JSON.parse(line)));
+      lines.filter(Boolean).forEach(line => {
+        try {
+          void handleSignal(JSON.parse(line)).catch(signalError => {
+            setError(signalError instanceof Error ? signalError.message : 'Unable to handle signaling message.');
+            setStatus('signaling error');
+          });
+        } catch (signalError) {
+          setError(signalError instanceof Error ? signalError.message : 'Invalid signaling message.');
+        }
+      });
     },
     [handleSignal],
   );
@@ -101,8 +148,17 @@ export function usePeerCall(role: CallRole, hostIp?: string) {
       setRemoteStream(incomingStream);
     });
     connection.addEventListener('icecandidate', (event: any) => {
-      if (event.candidate)
-        send({ type: 'candidate', candidate: event.candidate });
+      if (!event.candidate) return;
+      const candidateAddress = String(event.candidate.address || '')
+        .replace(/^::ffff:/i, '');
+      const peerAddress = String(remotePeerIp.current || '').replace(/^::ffff:/i, '');
+      const ipv4 = (value: string) => value.match(/^\d{1,3}(?:\.\d{1,3}){3}$/);
+      if (ipv4(candidateAddress) && ipv4(peerAddress)) {
+        const candidateSubnet = candidateAddress.split('.').slice(0, 3).join('.');
+        const peerSubnet = peerAddress.split('.').slice(0, 3).join('.');
+        if (candidateSubnet !== peerSubnet) return;
+      }
+      send({ type: 'candidate', candidate: event.candidate });
     });
     connection.addEventListener('connectionstatechange', () =>
       setStatus(connection.connectionState || 'connected'),
@@ -112,23 +168,50 @@ export function usePeerCall(role: CallRole, hostIp?: string) {
     setLocalStream(stream);
     return connection;
   }, [send]);
+  setupPeerRef.current = setupPeer;
+
+  const handleSocketClose = useCallback(() => {
+    localStreamRef.current?.getTracks().forEach((track: any) => track.stop());
+    localStreamRef.current = null;
+    peer.current?.close?.();
+    peer.current = null;
+    setLocalStream(null);
+    setRemoteStream(null);
+    setIncomingCall(false);
+    setCallAccepted(false);
+    setStatus('disconnected');
+  }, []);
 
   const start = useCallback(async () => {
+    socket.current?.destroy?.();
+    peer.current?.close?.();
+    localStreamRef.current?.getTracks().forEach((track: any) => track.stop());
+    peer.current = null;
+    localStreamRef.current = null;
+    setLocalStream(null);
+    setRemoteStream(null);
+    pendingCandidates.current = [];
+    pendingSignals.current = [];
+    setIncomingCall(false);
+    setCallAccepted(false);
+    setRemoteHangup(false);
     setStatus('starting');
     setError(null);
     setSignalingReady(false);
-    const connection = await setupPeer();
     if (role === 'host') {
       server.current = TcpSocket.createServer((client: any) => {
         socket.current = client;
+        remotePeerIp.current = String(client.remoteAddress || '').replace(/^::ffff:/i, '') || null;
         client.on('data', onSocketData);
-        client.on('close', () => setStatus('disconnected'));
+        client.on('close', handleSocketClose);
+        setCallAccepted(false);
+        setIncomingCall(false);
         client.on('error', (socketError: Error) => {
           setError(socketError.message);
           setStatus('signaling error');
         });
         flushSignals();
-        setStatus('connected');
+        setStatus('waiting for client');
       });
       server.current.on('listening', () => setSignalingReady(true));
       server.current.on('error', (serverError: Error) => {
@@ -141,16 +224,13 @@ export function usePeerCall(role: CallRole, hostIp?: string) {
         { port: SIGNALING_PORT, host: hostIp, connectTimeout: 5000 },
         async () => {
           socket.current.on('data', onSocketData);
-          socket.current.on('close', () => setStatus('disconnected'));
+          socket.current.on('close', handleSocketClose);
           socket.current.on('error', (socketError: Error) => {
             setError(socketError.message);
             setStatus('signaling error');
           });
           flushSignals();
           setStatus('connected');
-          const offer = await connection.createOffer();
-          await connection.setLocalDescription(offer);
-          send({ type: 'offer', sdp: offer.sdp });
         },
       );
       socket.current.on('error', (socketError: Error) => {
@@ -158,9 +238,32 @@ export function usePeerCall(role: CallRole, hostIp?: string) {
         setStatus('signaling error');
       });
     }
-  }, [flushSignals, hostIp, onSocketData, role, send, setupPeer]);
+  }, [flushSignals, handleSocketClose, hostIp, onSocketData, role, send]);
+
+  const acceptCall = useCallback(async () => {
+    setIncomingCall(false);
+    setCallAccepted(true);
+    setStatus('connecting media');
+    await setupPeer();
+    send({ type: 'call-accepted' });
+  }, [send, setupPeer]);
+
+  const rejectCall = useCallback(() => {
+    send({ type: 'call-rejected' });
+    setIncomingCall(false);
+    setStatus('call rejected');
+  }, [send]);
+
+  const requestCall = useCallback(() => {
+    send({ type: 'call-request' });
+    setStatus('waiting for host');
+    setError(null);
+  }, [send]);
 
   const stop = useCallback(() => {
+    if (socket.current && !socket.current.destroyed) {
+      writeSocket(socket.current, `${JSON.stringify({ type: 'hangup' })}\n`);
+    }
     localStreamRef.current?.getTracks().forEach((track: any) => track.stop());
     localStreamRef.current = null;
     peer.current?._unregisterEvents?.();
@@ -171,12 +274,15 @@ export function usePeerCall(role: CallRole, hostIp?: string) {
     socket.current = null;
     server.current = null;
     setSignalingReady(false);
+    setIncomingCall(false);
+    setCallAccepted(false);
+    setRemoteHangup(false);
     pendingCandidates.current = [];
     pendingSignals.current = [];
     setLocalStream(null);
     setRemoteStream(null);
     setStatus('idle');
-  }, []);
+  }, [writeSocket]);
 
   useEffect(() => stop, [stop]);
   return {
@@ -185,7 +291,13 @@ export function usePeerCall(role: CallRole, hostIp?: string) {
     status,
     error,
     signalingReady,
+    incomingCall,
+    callAccepted,
+    remoteHangup,
     start,
+    acceptCall,
+    rejectCall,
+    requestCall,
     stop,
   };
 }
