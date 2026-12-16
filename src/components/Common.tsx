@@ -46,13 +46,15 @@ export function DetailRow({ label, value }: { label: string; value: string }) {
 export function ActionButton({
   text,
   onPress,
+  compact = false,
 }: {
   text: string;
   onPress: () => void;
+  compact?: boolean;
 }) {
   return (
-    <Pressable style={s.button} onPress={onPress}>
-      <Text style={s.buttonText}>{text}</Text>
+    <Pressable style={compact ? s.buttonCompact : s.button} onPress={onPress}>
+      <Text style={compact ? s.buttonCompactText : s.buttonText}>{text}</Text>
     </Pressable>
   );
 }

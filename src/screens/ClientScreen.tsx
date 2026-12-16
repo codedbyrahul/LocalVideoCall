@@ -58,7 +58,7 @@ export function ClientScreen({
                   {host.roomId} · {host.ip}
                 </Text>
               </View>
-              <ActionButton text="JOIN" onPress={() => onJoin(host.ip)} />
+              <ActionButton text="JOIN" compact onPress={() => onJoin(host.ip)} />
             </View>
           ))}
         </View>
@@ -68,7 +68,7 @@ export function ClientScreen({
           devices are on the same Wi-Fi or hotspot.
         </Text>
       )}
-      <ActionButton text="CONNECT TO HOST  →" onPress={onJoin} />
+      <ActionButton text="CONNECT TO HOST  →" onPress={() => onJoin()} />
     </View>
   );
 }
