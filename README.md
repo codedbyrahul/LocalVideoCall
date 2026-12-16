@@ -1,3 +1,80 @@
+## Localink — local peer-to-peer calling
+
+This project implements the assignment flow for an Android-only local video call:
+
+- React Native + TypeScript host/client screens.
+- `react-native-tcp-socket` for LAN-only JSON signaling on port `8989`.
+- `react-native-udp` for LAN broadcast discovery on port `8988`.
+- `react-native-webrtc` for camera/microphone capture, SDP offer/answer, ICE candidates, and remote video.
+- Kotlin `LocalVideoCall` bridge for the native Android lifecycle/API boundary.
+- Runtime camera and microphone permissions, media-track toggles, cleanup, and disconnect status.
+
+### Signaling flow
+
+```text
+Host device                         Client device
+     |                                     |
+     |  TCP server :8989                   | TCP connect(host IP)
+     |<---------- offer (SDP) -------------|
+     |----------- answer (SDP) ----------->|
+     |<------ ICE candidates (JSON) ------>|
+     |<======= direct WebRTC media =======>|
+```
+
+The TCP channel carries signaling only; audio and video are exchanged directly by WebRTC. No cloud backend is used.
+
+### Nearby-room flow
+
+1. Device A selects **Host** and starts the local server.
+2. Device A advertises its room ID and TCP signaling port over the local network.
+3. Device B selects **Client**. The client sends discovery requests and renders live nearby hosts.
+4. Device B selects **JOIN** on a discovered host, or enters the IP manually as a fallback.
+5. The client opens TCP signaling, exchanges SDP and ICE, then both peers render local and remote media.
+
+Discovery is limited to the same Wi-Fi network or hotspot. Android emulators generally do not share a usable LAN broadcast segment; use two physical Android devices for the acceptance test.
+
+### Setup
+
+1. Install Node 22+, Android Studio, and the Android SDK.
+2. Set `ANDROID_HOME` or create `android/local.properties` with a valid `sdk.dir`.
+3. Run `npm install`, then `npm start`.
+4. Run the app on two Android devices using `npm run android`.
+5. Put both devices on the same Wi-Fi network or hotspot. Start a host, then select the discovered room on the client.
+
+### Validation
+
+```sh
+npm test -- --runInBand
+npx tsc --noEmit --skipLibCheck
+cd android && ./gradlew assembleDebug
+```
+
+The Gradle build requires a locally installed Android SDK. A manual host-IP field remains available when broadcast discovery is blocked by the router or hotspot.
+
+### Assignment checklist
+
+- [x] React Native + TypeScript host and client modes.
+- [x] Local-only UDP discovery and TCP signaling; no cloud service.
+- [x] WebRTC two-way audio/video, camera/microphone permissions, mute, camera toggle, speaker state, and end-call cleanup.
+- [x] Kotlin `LocalVideoCall` native bridge registered through React Native autolinking.
+- [x] Lifecycle cleanup and signaling disconnect status; ICE candidates are buffered until the signaling socket is ready.
+- [x] README and architecture/signaling documentation.
+- [ ] APK, screen recording, and two-device verification: these require an Android SDK plus two physical Android devices and must be produced during final acceptance testing.
+
+### Fix: `WebRTC native module not found`
+
+`react-native-webrtc` is a native module. Do not launch this project in Expo Go or rely on Metro reload after installing it. Build and install a new native Android binary:
+
+```sh
+npm install
+cd android && ./gradlew clean && cd ..
+npx react-native start --reset-cache
+# in another terminal
+npx react-native run-android
+```
+
+The devices/emulator must run that newly built APK. React Native autolinking detects `react-native-webrtc` and `react-native-tcp-socket`; no manual package registration is required beyond the project’s `LocalVideoCallPackage`.
+
 This is a new [**React Native**](https://reactnative.dev) project, bootstrapped using [`@react-native-community/cli`](https://github.com/react-native-community/cli).
 
 # Getting Started

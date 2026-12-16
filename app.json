@@ -1,4 +1,15 @@
 {
   "name": "VideoCallApp",
-  "displayName": "VideoCallApp"
+  "displayName": "VideoCallApp",
+  "expo": {
+    "plugins": [
+      [
+        "@config-plugins/react-native-webrtc",
+        {
+          "cameraPermission": "Allow $(PRODUCT_NAME) to access your camera",
+          "microphonePermission": "Allow $(PRODUCT_NAME) to access your microphone"
+        }
+      ]
+    ]
+  }
 }
