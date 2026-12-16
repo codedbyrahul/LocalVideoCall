@@ -20,8 +20,22 @@ export function WelcomeScreen({
           No cloud. No compromise.
         </Text>
         <View style={s.graphic}>
-          <Text style={s.arrow}>↗</Text>
-          <Text style={s.graphicText}>DIRECT LINK</Text>
+          <View style={s.connectionDiagram}>
+            <View style={s.deviceBadge}>
+              <Text style={s.deviceSymbol}>A</Text>
+              <Text style={s.deviceName}>HOST</Text>
+            </View>
+            <View style={s.connectionPath}>
+              <View style={s.connectionLine} />
+              <Text style={s.connectionArrow}>↔</Text>
+              <Text style={s.connectionLabel}>LOCAL WI-FI</Text>
+            </View>
+            <View style={s.deviceBadge}>
+              <Text style={s.deviceSymbol}>B</Text>
+              <Text style={s.deviceName}>CLIENT</Text>
+            </View>
+          </View>
+          <Text style={s.graphicText}>AUDIO + VIDEO STAY BETWEEN DEVICES</Text>
         </View>
       </View>
       <Text style={s.section}>Choose your role</Text>
